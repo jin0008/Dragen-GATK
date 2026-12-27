@@ -1,113 +1,88 @@
 #!/bin/bash
-# arg1: number of threads
-# to run: 
-# chmod +x dragen.sh
-# <path>/trim.sh <number of threads>
-# Example: ./dragen.sh 40
+# CPU pipeline: DRAGMAP -> MarkDuplicatesSpark -> DRAGEN-mode HaplotypeCaller (gVCF),
+# plus Mutect2 calls for chrM.
+# Run in the directory that holds <sample>_R1.fastq.gz and <sample>_R2.fastq.gz:
+#   <path>/dragen.sh [threads]        e.g.  ./dragen.sh 128
+# Results go to cpu/<sample>/ (change with OUT_DIR).
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/common.sh"
 
-compression_level=5
-java_opt=-Xmx128g
-REF=/media/hanjinu/PM883/db/refs/hg38_broad/Homo_sapiens_assembly38.fasta
+THREADS=${1:-$(nproc)}
+OUT_DIR=${OUT_DIR:-$PWD/cpu}
+MEM=$(mem_gb)
 
-for f in *_R1.fastq.gz # for each n
+# Sized from the machine. With 128 threads and 512 GB: 32 sort threads x up to 4 GB,
+# 128 GB for MarkDuplicatesSpark, up to 60 HaplotypeCaller jobs x 6 GB.
+SORT_THREADS=${SORT_THREADS:-$(min "$THREADS" 32)}
+SORT_MEM_GB=${SORT_MEM_GB:-$(min 4 $((MEM / 4 / SORT_THREADS)))}
+SPARK_MEM_GB=${SPARK_MEM_GB:-$(min 128 $((MEM / 2)))}
+HC_MEM_GB=${HC_MEM_GB:-6}
+HC_JOBS=${HC_JOBS:-$(min 60 $((THREADS / 2)) $((MEM * 4 / 5 / (HC_MEM_GB + 1))))}
 
-do
-    n=${f%%_R1.fastq.gz} # strip part of file name
-    dragen-os -r /media/hanjinu/PM883/db/refs/hg38_broad/ \
-    --num-threads $1 -1 ${n}_R1.fastq.gz -2 ${n}_R2.fastq.gz | \
-    samtools view -@ $1 -Sb | samtools sort -n -@ $1 > ${n}.mapped.bam
+# Optional: BED/interval file of regions for which a -bamout BAM is wanted.
+BAMOUT_REGIONS=${BAMOUT_REGIONS:-}
 
-    #markduplicatesSpark (#--OPTICAL_DUPLICATE_PIXEL_DISTANCE 2500 \ for patterned flow cell model)
-    gatk --java-options "${java_opt}" MarkDuplicatesSpark \
-    -I ${n}.mapped.bam \
-    -O ${n}.dedup.bam \
-    -M ${n}.mark_dup_metrics.txt \
-    --spark-master local[$1] \
-    --optical-duplicate-pixel-distance 2500 \
-    --tmp-dir $PWD \
-    --verbosity ERROR
+call_shard() {
+    local shard=$1 id
+    id=$(basename "$shard" -scattered.interval_list)
+    gatk --java-options "-Xmx${HC_MEM_GB}g -XX:ParallelGCThreads=2" HaplotypeCaller \
+        -R "$REF" -L "$shard" -I "$BAM" -O "$SHARD_OUT/$id.g.vcf.gz" \
+        --dragen-mode true --dragstr-params-path "$DRAGSTR" -ERC GVCF \
+        --native-pair-hmm-threads 2 --tmp-dir "$TMP" >"$SHARD_OUT/$id.log" 2>&1 ||
+        { echo "HaplotypeCaller failed on $shard, see $SHARD_OUT/$id.log" >&2; return 1; }
+}
 
-    rm -rf ${n}.mapped.bam
-    #rm -rf ${n}.mapped.bai
+process_sample() {
+    local n=$1 d=$2 p=$2/$1 f gather=()
+    export REF HC_MEM_GB TMP=$d/tmp BAM=$p.dedup.bam DRAGSTR=$p.dragstr_model.txt SHARD_OUT=$d/tmp/shards
+    mkdir -p "$SHARD_OUT"
 
-    #samtools index -@ 1 ${n}.markduplicates.bam
+    log "$n: mapping"
+    dragen-os -r "$REF_DIR" --num-threads "$THREADS" --RGID "$n" --RGSM "$n" \
+        -1 "${n}_R1.fastq.gz" -2 "${n}_R2.fastq.gz" 2>"$p.dragmap.log" |
+        samtools sort -n -l 1 -@ "$SORT_THREADS" -m "${SORT_MEM_GB}G" -T "$TMP/sort" -o "$TMP/mapped.bam" -
 
-    #gatk CalibrateDragstrModel
-    gatk --java-options "${java_opt}" CalibrateDragstrModel \
-    -I ${n}.dedup.bam \
-    -O ${n}.CalibrateDragstrModel \
-    -R ${REF} \
-    -str /media/hanjinu/PM883/db/refs/hg38_broad/hg38.str.zip \
-    --threads $1 \
-    --tmp-dir $PWD
+    log "$n: marking duplicates"
+    # 2500 is the optical duplicate distance for patterned flow cells
+    gatk --java-options "-Xmx${SPARK_MEM_GB}g" MarkDuplicatesSpark \
+        -I "$TMP/mapped.bam" -O "$BAM" -M "$p.mark_dup_metrics.txt" \
+        --spark-master "local[$THREADS]" --optical-duplicate-pixel-distance 2500 \
+        --tmp-dir "$TMP" --verbosity ERROR
+    samtools quickcheck "$BAM"
+    rm "${TMP:?}/mapped.bam"
 
-    #Haplotypecaller
-    # gatk --java-options "${java_opt}" HaplotypeCaller \
-    # -R ${REF} \
-    # -I ${n}.dedup.bam \
-    # -O ${n}.g.vcf.gz \
-    # -bamout ${n}.bamout.bam
-    # --tmp-dir $PWD \
-    # --dragen-mode true \
-    # -ERC GVCF \
-    # --native-pair-hmm-threads 8 \
-    # --dragstr-params-path ${n}.CalibrateDragstrModel
+    log "$n: DRAGstr model"
+    gatk --java-options "-Xmx${SPARK_MEM_GB}g" CalibrateDragstrModel \
+        -I "$BAM" -O "$DRAGSTR" -R "$REF" -str "$STR_TABLE" --threads "$THREADS" --tmp-dir "$TMP"
 
-
-    #Haplotypecaller (M>Y>22>19>X>21>18>15>14>20>17>13>12>11>9>8>7>5>6>16>3>4>)
-    for i in {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,"X","Y","M"}
-    do
-        gatk --java-options "-Xmx16G" HaplotypeCaller -R /media/hanjinu/PM883/db/refs/hg38_broad/Homo_sapiens_assembly38.fasta -L chr${i} -I ${n}.dedup.bam -bamout ${n}_chr${i}.bamout.bam -O ${n}_chr${i}.g.vcf.gz --tmp-dir $PWD --dragen-mode true -ERC GVCF --dragstr-params-path ${n}.CalibrateDragstrModel &
+    log "$n: HaplotypeCaller, $HC_JOBS jobs"
+    export -f call_shard
+    printf '%s\0' "$SHARD_DIR"/*-scattered.interval_list |
+        xargs -0 -n 1 -P "$HC_JOBS" bash -c 'call_shard "$1"' _
+    for f in "$SHARD_DIR"/*-scattered.interval_list; do
+        gather+=(-I "$SHARD_OUT/$(basename "$f" -scattered.interval_list).g.vcf.gz")
     done
+    gatk GatherVcfs "${gather[@]}" -O "$p.g.vcf.gz"
+    gatk IndexFeatureFile -I "$p.g.vcf.gz" --tmp-dir "$TMP"
 
-    wait
+    log "$n: chrM"
+    call_mito "$BAM" "$p" "$TMP"
 
-    #GatherVcfs
-    gatk GatherVcfs \
-    -I ${n}_chr1.g.vcf.gz \
-    -I ${n}_chr2.g.vcf.gz \
-    -I ${n}_chr3.g.vcf.gz \
-    -I ${n}_chr4.g.vcf.gz \
-    -I ${n}_chr5.g.vcf.gz \
-    -I ${n}_chr6.g.vcf.gz \
-    -I ${n}_chr7.g.vcf.gz \
-    -I ${n}_chr8.g.vcf.gz \
-    -I ${n}_chr9.g.vcf.gz \
-    -I ${n}_chr10.g.vcf.gz \
-    -I ${n}_chr11.g.vcf.gz \
-    -I ${n}_chr12.g.vcf.gz \
-    -I ${n}_chr13.g.vcf.gz \
-    -I ${n}_chr14.g.vcf.gz \
-    -I ${n}_chr15.g.vcf.gz \
-    -I ${n}_chr16.g.vcf.gz \
-    -I ${n}_chr17.g.vcf.gz \
-    -I ${n}_chr18.g.vcf.gz \
-    -I ${n}_chr19.g.vcf.gz \
-    -I ${n}_chr20.g.vcf.gz \
-    -I ${n}_chr21.g.vcf.gz \
-    -I ${n}_chr22.g.vcf.gz \
-    -I ${n}_chrX.g.vcf.gz \
-    -I ${n}_chrY.g.vcf.gz \
-    -I ${n}_chrM.g.vcf.gz \
-    -O ${n}.g.vcf.gz
+    if [[ -n $BAMOUT_REGIONS ]]; then
+        log "$n: bamout"
+        gatk --java-options "-Xmx16g" HaplotypeCaller -R "$REF" -L "$BAMOUT_REGIONS" -I "$BAM" \
+            -O "$TMP/bamout.g.vcf.gz" -bamout "$p.bamout.bam" -ERC GVCF \
+            --dragen-mode true --dragstr-params-path "$DRAGSTR" --tmp-dir "$TMP"
+    fi
 
-    rm -rf ${n}_chr*.g.vcf.gz
-    rm -rf ${n}_chr*.g.vcf.gz.tbi
-    #rm -rf ${n}.mapped.bam
+    if command -v igvtools >/dev/null; then
+        igvtools count "$BAM" "$BAM.tdf" hg38
+    else
+        log "$n: igvtools not found, no TDF file"
+    fi
+}
 
-    samtools merge -@ 1 ${n}.bamout.bam *chr*.bamout.bam
-    samtools index -@ 1 ${n}.bamout.bam
-    rm -rf ${n}_chr*.bamout.bam
-    rm -rf ${n}_chr*.bamout.bai
-
-    gatk IndexFeatureFile \
-    -I ${n}.g.vcf.gz \
-    --tmp-dir $PWD
-
-    #n=URD_SH_005_3
-
-    #create tdf files
-    igvtools count ${n}.dedup.bam ${n}.dedup.bam.tdf hg38
-
-done
-
+need_cmd dragen-os samtools gatk
+need_file "$REF" "$REF.fai" "$REF_DIR/hash_table.cmp" "$REF_DIR/reference.bin" "$STR_TABLE"
+[[ -e $SHARD_DIR/.done ]] || die "$SHARD_DIR is incomplete, run setup_reference.sh"
+run_all "$OUT_DIR"
