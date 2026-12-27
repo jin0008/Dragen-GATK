@@ -7,8 +7,9 @@ set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/common.sh"
 
 THREADS=${1:-$(nproc)}
-# Several times the number of parallel HaplotypeCaller jobs, so that no cores idle at the end
-SHARDS=${SHARDS:-288}
+# Number of HaplotypeCaller intervals. On a 1x sample 96 took 5:53 and 288 took 7:41, because
+# every interval starts a new Java process. Not yet measured at full depth.
+SHARDS=${SHARDS:-96}
 URL=https://giab.s3.amazonaws.com/release/references/GRCh38/$REF_NAME.gz
 MD5=${REF_MD5:-7ceedaf03eaefd7d63a68c452dd8b1a7}
 
