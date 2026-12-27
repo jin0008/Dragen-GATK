@@ -11,11 +11,32 @@ SHARD_DIR=$REF_DIR/shards
 # Lowest allele fraction kept in the mitochondrial calls.
 MT_MIN_AF=${MT_MIN_AF:-0.03}
 
+# The tools live in this conda environment. It is activated here if it is not active already;
+# set CONDA_ENV= (empty) to use whatever is on PATH.
+CONDA_ENV=${CONDA_ENV-dragmap}
+
 log() { echo "[$(date '+%F %T')] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
-need_cmd() { local c; for c in "$@"; do command -v "$c" >/dev/null || die "$c is not on PATH"; done; }
+need_cmd() { local c; for c in "$@"; do command -v "$c" >/dev/null || die "$c is not on PATH (conda environment: ${CONDA_DEFAULT_ENV:-none})"; done; }
 need_file() { local f; for f in "$@"; do [[ -s $f ]] || die "$f is missing (run setup_reference.sh first?)"; done; }
+
+activate_env() {
+    [[ -z $CONDA_ENV || ${CONDA_DEFAULT_ENV:-} == "$CONDA_ENV" ]] && return 0
+    local exe=${CONDA_EXE:-$(type -P conda || true)} base
+    for base in "${exe:+$(dirname "$(dirname "$exe")")}" ~/miniconda3 ~/anaconda3 ~/miniforge3 ~/mambaforge /opt/conda; do
+        [[ -n $base && -f $base/etc/profile.d/conda.sh ]] || continue
+        # conda's own scripts do not run under set -u
+        set +u
+        # shellcheck disable=SC1091
+        source "$base/etc/profile.d/conda.sh"
+        conda activate "$CONDA_ENV" || die "cannot activate conda environment $CONDA_ENV"
+        set -u
+        return 0
+    done
+    die "conda not found: run 'conda activate $CONDA_ENV' first"
+}
+activate_env
 
 mem_gb() { awk '/^MemTotal/{print int($2/1048576)}' /proc/meminfo; }
 # Smallest argument, but at least 1

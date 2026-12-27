@@ -15,6 +15,8 @@ Both pipelines also write `<sample>.chrM.vcf.gz`, called with Mutect2 in mitocho
 ## Requirements
 
 - `dragen-os` ([DRAGMAP](https://github.com/Illumina/DRAGMAP)), `gatk` 4, `samtools`, `bwa`; `igvtools` is optional; `bcftools` for `compare.sh`
+- These are expected in a conda environment named `dragmap`, which the scripts activate
+  themselves. Use `CONDA_ENV=name` for another environment, or `CONDA_ENV=` for none.
 - GPU pipeline: Docker with the NVIDIA container toolkit, and a driver that meets the
   [Parabricks requirements](https://docs.nvidia.com/clara/parabricks/get-started/installation-requirements)
 
@@ -35,6 +37,18 @@ cd /path/to/fastq                     # preferably on NVMe
 /path/to/parabricks.sh
 /path/to/compare.sh SAMPLE
 ```
+
+To try everything quickly first, make a small input of 10 million read pairs from one sample
+(enough to check that every step runs, too little to judge the variant calls):
+
+```bash
+mkdir -p test
+for r in 1 2; do zcat SAMPLE_R$r.fastq.gz | head -n 40000000 | gzip -1 >test/SAMPLE_R$r.fastq.gz; done
+cd test
+```
+
+`setup_reference.sh` can be run again at any time: it does only what is missing and ends with
+`reference ready`.
 
 A finished sample is skipped when a script is run again. A failed sample keeps its files, is
 listed at the end, and starts over on the next run.

@@ -15,9 +15,13 @@ need_cmd curl gzip samtools gatk dragen-os bwa
 mkdir -p "$REF_DIR"
 
 if [[ ! -s $REF ]]; then
-    log "downloading reference"
-    curl -fL --retry 4 -C - -o "$REF.gz" "$URL"
-    echo "$MD5  $REF.gz" | md5sum -c - || die "checksum mismatch: delete $REF.gz and retry"
+    md5_ok() { echo "$MD5  $REF.gz" | md5sum -c --status -; }
+    if [[ ! -s $REF.gz ]] || ! md5_ok; then
+        log "downloading reference"
+        curl -fL --retry 4 -C - -o "$REF.gz" "$URL"
+        md5_ok || die "checksum mismatch: delete $REF.gz and retry"
+    fi
+    log "unpacking reference"
     gzip -dc "$REF.gz" >"$REF.part"
     mv "$REF.part" "$REF"
 fi
