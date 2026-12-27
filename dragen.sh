@@ -22,6 +22,25 @@ HC_JOBS=${HC_JOBS:-$(min 60 $((THREADS / 2)) $((MEM * 4 / 5 / (HC_MEM_GB + 1))))
 # Optional: BED/interval file of regions for which a -bamout BAM is wanted.
 BAMOUT_REGIONS=${BAMOUT_REGIONS:-}
 
+# igvtools 2.17.3 from conda crashes on hg38, so a separate IGV install is preferred.
+IGVTOOLS=${IGVTOOLS:-~/src/IGV_2.19.4/igvtools}
+[[ -x $IGVTOOLS ]] || IGVTOOLS=igvtools
+
+# dragen-os can set only ID and SM and fills in LB0, PL0 and PU0. Replace its @RG line in the
+# SAM header and pass everything after the header through unchanged.
+fix_read_group() {
+    local line
+    while IFS= read -r line; do
+        if [[ $line == @RG* ]]; then
+            printf '@RG\tID:%s\tLB:%s\tPL:ILLUMINA\tSM:%s\tPU:%s\n' "$1" "$1" "$1" "$1"
+        else
+            printf '%s\n' "$line"
+        fi
+        [[ $line == @* ]] || break
+    done
+    cat
+}
+
 call_shard() {
     local shard=$1 id
     id=$(basename "$shard" -scattered.interval_list)
@@ -40,6 +59,7 @@ process_sample() {
     log "$n: mapping"
     dragen-os -r "$REF_DIR" --num-threads "$THREADS" --RGID "$n" --RGSM "$n" \
         -1 "${n}_R1.fastq.gz" -2 "${n}_R2.fastq.gz" 2>"$p.dragmap.log" |
+        fix_read_group "$n" |
         samtools sort -n -l 1 -@ "$SORT_THREADS" -m "${SORT_MEM_GB}G" -T "$TMP/sort" -o "$TMP/mapped.bam" -
 
     log "$n: marking duplicates"
@@ -75,11 +95,10 @@ process_sample() {
             --dragen-mode true --dragstr-params-path "$DRAGSTR" --tmp-dir "$TMP"
     fi
 
-    if command -v igvtools >/dev/null; then
-        igvtools count "$BAM" "$BAM.tdf" hg38
-    else
-        log "$n: igvtools not found, no TDF file"
-    fi
+    # Only for viewing in IGV, so a failure here does not fail the sample
+    log "$n: TDF"
+    "$IGVTOOLS" count "$BAM" "$BAM.tdf" hg38 >"$p.tdf.log" 2>&1 && [[ -s $BAM.tdf ]] ||
+        log "$n: WARNING: no TDF file, see $p.tdf.log"
 }
 
 need_cmd dragen-os samtools gatk

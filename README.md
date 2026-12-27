@@ -58,6 +58,7 @@ listed at the end, and starts over on the next run.
 | `HC_JOBS`, `HC_MEM_GB` | from the machine, 6 | Parallel HaplotypeCaller jobs and memory for each |
 | `SORT_THREADS`, `SORT_MEM_GB` | up to 32, up to 4 | `samtools sort` |
 | `BAMOUT_REGIONS` | none | BED file of regions to write to `<sample>.bamout.bam` |
+| `IGVTOOLS` | `~/src/IGV_2.19.4/igvtools`, else the one on `PATH` | `igvtools` for the TDF file; if it fails the sample still finishes |
 | `MT_MIN_AF` | 0.03 | Lowest allele fraction kept on chrM |
 
 ## Notes

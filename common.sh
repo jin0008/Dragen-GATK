@@ -84,11 +84,14 @@ run_all() {
 # call_mito <bam> <output prefix> <tmp dir>
 # HaplotypeCaller assumes a diploid genotype and misses low heteroplasmy, so chrM is
 # also called with Mutect2 in mitochondria mode.
+# Part of chrM is nearly identical to nuclear copies (NUMTs), which lowers MAPQ there and made
+# the default median MAPQ filter (30) remove a homoplasmic variant (8860 A>G). Mutect2 already
+# ignores reads below MAPQ 20, so 20 turns that filter off.
 call_mito() {
     gatk --java-options "-Xmx8g" Mutect2 -R "$REF" -L chrM --mitochondria-mode \
         --max-reads-per-alignment-start 75 --max-mnp-distance 0 \
         -I "$1" -O "$3/chrM.unfiltered.vcf.gz" --tmp-dir "$3"
     gatk --java-options "-Xmx8g" FilterMutectCalls -R "$REF" --mitochondria-mode \
-        --min-allele-fraction "$MT_MIN_AF" \
+        --min-allele-fraction "$MT_MIN_AF" --min-median-mapping-quality 20 \
         -V "$3/chrM.unfiltered.vcf.gz" -O "$2.chrM.vcf.gz" --tmp-dir "$3"
 }
