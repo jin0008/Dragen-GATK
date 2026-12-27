@@ -97,7 +97,8 @@ process_sample() {
 
     # Only for viewing in IGV, so a failure here does not fail the sample
     log "$n: TDF"
-    "$IGVTOOLS" count "$BAM" "$BAM.tdf" hg38 >"$p.tdf.log" 2>&1 && [[ -s $BAM.tdf ]] ||
+    # IGV 2.19 needs Java 21; the conda environment has 17 for GATK, so look in /usr/bin first
+    PATH="/usr/bin:$PATH" "$IGVTOOLS" count "$BAM" "$BAM.tdf" hg38 >"$p.tdf.log" 2>&1 && [[ -s $BAM.tdf ]] ||
         log "$n: WARNING: no TDF file, see $p.tdf.log"
 }
 

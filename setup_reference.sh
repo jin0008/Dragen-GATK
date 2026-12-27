@@ -7,7 +7,8 @@ set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/common.sh"
 
 THREADS=${1:-$(nproc)}
-SHARDS=${SHARDS:-96}
+# Several times the number of parallel HaplotypeCaller jobs, so that no cores idle at the end
+SHARDS=${SHARDS:-288}
 URL=https://giab.s3.amazonaws.com/release/references/GRCh38/$REF_NAME.gz
 MD5=${REF_MD5:-7ceedaf03eaefd7d63a68c452dd8b1a7}
 
@@ -51,11 +52,12 @@ if [[ ! -e $REF_DIR/.bwa_done ]]; then
     touch "$REF_DIR/.bwa_done"
 fi
 
-if [[ ! -e $SHARD_DIR/.done ]]; then
+if [[ $(cat "$SHARD_DIR/.done" 2>/dev/null) != "$SHARDS" ]]; then
     log "splitting chr1-22, X, Y, M into $SHARDS intervals"
     awk '$1 ~ /^chr([0-9]+|X|Y|M)$/ {print $1 "\t0\t" $2}' "$REF.fai" >"$REF_DIR/primary.bed"
+    rm -f "${SHARD_DIR:?}/.done" "${SHARD_DIR:?}"/*-scattered.interval_list
     gatk SplitIntervals -R "$REF" -L "$REF_DIR/primary.bed" \
         --scatter-count "$SHARDS" -O "$SHARD_DIR"
-    touch "$SHARD_DIR/.done"
+    echo "$SHARDS" >"$SHARD_DIR/.done"
 fi
 log "reference ready: $REF"
